@@ -94,3 +94,107 @@ Then relaunch Plex HTPC and try playback.
 ## Tested on
 
 - Ubuntu Server 24.04 LTS, Plex HTPC 1.71.1 (snap rev 73), Intel UHD 630 iGPU.
+
+## Changing output resolution (4K / 2K / 1080p / 720p)
+
+Resolution is set via `xrandr` on the `HDMI-1` output and saved by adding the line to `~/.xinitrc` **before** the `exec plex-htpc` line, so it's reapplied on every X session start (reboot, crash-restart, etc).
+
+Live change (takes effect immediately, doesn't survive reboot on its own):
+
+```bash
+DISPLAY=:0 xrandr --output HDMI-1 --mode <MODE>
+```
+
+Where `<MODE>` is one of:
+
+| Resolution | Mode string   | Notes |
+|---|---|---|
+| 4K / UHD   | `3840x2160` | Needs real HDMI 2.0 bandwidth (18Gbps) end-to-end — see caveat below |
+| 2K / QHD   | `2560x1440` | Good middle ground if 4K60 isn't achievable |
+| 1080p      | `1920x1080` | Safe default, 60Hz everywhere |
+| 720p       | `1280x720`  | Test resolution / fallback |
+
+To persist across reboot, edit `~/.xinitrc`:
+
+```sh
+#!/bin/sh
+xset s off
+xset -dpms
+xset s noblank
+xrandr --output HDMI-1 --mode 1920x1080    # <- change this line
+unclutter -idle 0.5 -root &
+openbox-session &
+sleep 2
+exec /snap/bin/plex-htpc --no-sandbox
+```
+
+**Caveat — DisplayPort-only mini-PCs (e.g. Dell OptiPlex Micro with no native HDMI port):** if you're going DP → HDMI through an adapter/cable to reach the TV, the adapter chip itself is a common hidden bottleneck. A cheap "active DP to HDMI" adapter rated only for HDMI 1.4 bandwidth will cap out at **4K@30Hz** even though the GPU and TV both support 4K60 — this looks identical to a GPU or TV limitation but isn't. Confirm via:
+
+```bash
+DISPLAY=:0 xrandr --verbose | grep -A2 '3840x2160'
+# look at the reported Hz values per mode — if 4K only lists 30/25/24/29.97/23.98 and never 50/59.94/60, that's the HDMI 1.4 ceiling
+```
+
+If you need real 4K@60Hz, buy a converter explicitly spec'd **DP 1.2 → HDMI 2.0, 18Gbps, 4K@60Hz** — not just "4K supported" (that phrase alone usually means 4K30).
+
+## Live TV idle timeout (auto-stop after N hours of no input)
+
+Plex HTPC has **no built-in setting** for this — checked `~/snap/plex-htpc/common/plex.ini` end to end; the only idle-adjacent keys are `ScreensaverType` (cosmetic only, doesn't pause/stop playback) and the Plex Pass "sleep-timer" feature flag (manual, per-session, user-set in the player UI — not automatic). Live TV will stream indefinitely with no input otherwise.
+
+This fix bolts on an external idle check via `xprintidle` (X11 input idle time — keyboard/mouse/remote) + cron, since cron itself has no idea what "idle" means.
+
+### 1. Install dependencies
+
+```bash
+sudo apt-get update
+sudo apt-get install -y xprintidle cron
+```
+
+### 2. Idle-check script (`~/idle-kill-plex.sh`)
+
+```sh
+#!/bin/sh
+export DISPLAY=:0
+export XAUTHORITY=/home/<user>/.Xauthority
+
+IDLE_MS=$(xprintidle 2>/dev/null)
+THRESHOLD_MS=12600000   # <- change this value, see table below
+
+if [ -n "$IDLE_MS" ] && [ "$IDLE_MS" -gt "$THRESHOLD_MS" ]; then
+    if pgrep -f plex-htpc > /dev/null; then
+        pkill -f plex-htpc
+        echo "$(date): killed plex-htpc, idle for ${IDLE_MS}ms" >> /home/<user>/idle-kill-plex.log
+    fi
+fi
+```
+
+`chmod +x ~/idle-kill-plex.sh`
+
+`THRESHOLD_MS` examples (idle time in milliseconds):
+
+| Desired timeout | `THRESHOLD_MS` value |
+|---|---|
+| 2 hours   | `7200000`  |
+| 3.5 hours | `12600000` |
+| 4 hours   | `14400000` |
+
+(Formula: hours × 3600 × 1000.)
+
+### 3. Schedule it via cron (checks every 10 min)
+
+```bash
+(crontab -l 2>/dev/null; echo '*/10 * * * * /bin/sh /home/<user>/idle-kill-plex.sh') | crontab -
+```
+
+### What actually happens when it kills plex-htpc
+
+`~/.xinitrc`'s last line is `exec plex-htpc` — the app *is* the X session's client process, not a child of it. So `pkill -f plex-htpc` doesn't just close the app:
+
+1. `xinit`'s watched client dies → `xinit` tears down the X server
+2. `startx` (called via `exec` from `~/.bash_profile` on autologin) exits
+3. `getty@tty1.service` (configured with `Restart=always` + autologin) spawns a fresh login
+4. The whole autologin → `startx` → `.xinitrc` chain runs again → plex-htpc launches fresh
+
+Net effect: a few seconds of blank screen, then it lands back on the Plex HTPC home/startup screen. It is not a soft "pause," it's a full session bounce — by design, since nothing softer is exposed by the app.
+
+**Known limitation:** `xprintidle` only tracks X11 input (keyboard/mouse/remote-as-input-event). It has no idea whether a show is actually playing, paused on a menu, or just sitting on Live TV — it kills purely on "no button presses for N hours," which can cut off a long movie with no remote interaction. Size `THRESHOLD_MS` accordingly (3.5–4hrs covers most movies).
