@@ -198,3 +198,11 @@ fi
 Net effect: a few seconds of blank screen, then it lands back on the Plex HTPC home/startup screen. It is not a soft "pause," it's a full session bounce — by design, since nothing softer is exposed by the app.
 
 **Known limitation:** `xprintidle` only tracks X11 input (keyboard/mouse/remote-as-input-event). It has no idea whether a show is actually playing, paused on a menu, or just sitting on Live TV — it kills purely on "no button presses for N hours," which can cut off a long movie with no remote interaction. Size `THRESHOLD_MS` accordingly (3.5–4hrs covers most movies).
+
+## TODO
+
+- **Consolidate the full build into one script.** Right now this repo documents the TLS patch, resolution/xinitrc setup, and idle-timeout setup as separate manual command blocks. Combine the whole HTPC build (base X11/kiosk packages, Plex HTPC snap install + TLS patch, autologin config, `.xinitrc`, audio sink setup, idle-timeout cron) into a single idempotent shell script that can be fetched and run directly, e.g.:
+  ```bash
+  curl -sL https://raw.githubusercontent.com/mrjacobarussell/plex-htpc-tls-fix/main/install.sh | bash
+  ```
+  Should be safe to re-run (idempotent) since a full OS reinstall + rebuild is a realistic recovery path for this box, and doing all these steps by hand each time is slow and error-prone (confirmed 2026-11-28, i5-8500T CPU swap + OS reinstall).
